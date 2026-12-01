@@ -51,7 +51,7 @@ def make_env(seed, episode_length):
         red_agent_class=FiniteStateRedAgent,
         steps=episode_length,
     )
-    cyborg = CybORG(scenario_generator=scenario, environment="sim", seed=seed)
+    cyborg = CybORG(scenario_generator=scenario, seed=seed)
     return BlueEnterpriseWrapper(cyborg, pad_spaces=True)
 
 
