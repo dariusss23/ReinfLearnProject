@@ -10,6 +10,7 @@ Pe scurt:
 """
 
 import argparse
+import multiprocessing as mp
 import os
 
 import numpy as np
@@ -22,15 +23,19 @@ from CybORG.Agents.Wrappers import BlueEnterpriseWrapper
 from CybORG.Simulator.Scenarios import EnterpriseScenarioGenerator
 
 from rl.agent import PPOAgent, build_state
+from rl.reward_wrappers import RewardShaper
 
 
 DEFAULT_CONFIG = {
     "name": "baseline",          # numele experimentului (folderul din checkpoints/)
     "seed": 0,
     "total_episodes": 200,       # cate episoade jucam in total
-    "episodes_per_update": 2,    # dupa cate episoade invatam
+    "episodes_per_update": 6,    # dupa cate episoade invatam
+    "num_workers": 6,            # cate episoade ruleaza in paralel (1 = fara paralelizare)
     "episode_length": 500,       # cati pasi are un episod (500 ca la evaluarea oficiala)
     "reward_scale": 0.1,         # inmultim recompensa cu asta (ajuta PPO sa fie stabil)
+    "shaping": "none",           # reward shaping: "none" sau "potential" (rl/reward_wrappers.py)
+    "shaping_coef": 1.0,         # cat de mult conteaza shaping-ul
     "agent": {},                 # setari pentru PPOAgent (lr, gamma, ...)
 }
 
@@ -61,18 +66,15 @@ def is_agent_free(env, agent_name):
     return actions_in_progress.get(agent_name) is None
 
 
-def shape_reward(reward, config):
-    """AICI se pune reward shaping-ul. Momentan doar scalam."""
-    return reward * config["reward_scale"]
-
-
-def play_episode(env, agent, config):
+def play_episode(env, agent, config, seed=None):
     """Joaca un episod. Intoarce:
        - memory: pentru fiecare agent, lista deciziilor lui
        - scorul oficial al episodului (fara modificari, ca la evaluare)
     """
-    observations, info = env.reset()
-    agent_names = sorted(env.possible_agents)       
+    observations, info = env.reset(seed=seed)
+    agent_names = sorted(env.possible_agents)
+    shaper = RewardShaper(config)
+    shaper.reset(env)
 
     memory = {}
     for name in agent_names:
@@ -108,9 +110,11 @@ def play_episode(env, agent, config):
 
         official_score += np.mean(list(rewards.values()))
 
+        # recompensa de antrenare (oficiala scalata + shaping), vezi rl/reward_wrappers.py
+        shaped = shaper.shape(env, rewards)
         for name in agent_names:
             if memory[name]["actions"]:
-                memory[name]["rewards"][-1] += shape_reward(rewards[name], config)
+                memory[name]["rewards"][-1] += shaped[name]
 
         if all(terminated.values()) or all(truncated.values()):
             break
@@ -120,6 +124,28 @@ def play_episode(env, agent, config):
             memory[name]["dones"].append(1.0)
 
     return memory, official_score
+
+
+# Fiecare proces paralel ("worker") are propriul mediu si propria copie a retelei.
+worker = {}
+
+
+def init_worker(config):
+    """Ruleaza o singura data, la pornirea fiecarui worker."""
+    torch.set_num_threads(1)     # fiecare worker foloseste un singur nucleu
+    worker["config"] = config
+    worker["env"] = make_env(config["seed"], config["episode_length"])
+    worker["agent"] = PPOAgent(**config["agent"])
+
+
+def play_episode_in_worker(task):
+    """Primeste greutatile curente ale retelei + un seed, joaca un episod."""
+    weights, episode_seed = task
+    agent = worker["agent"]
+    agent.policy.load_state_dict(weights["policy"])
+    agent.value_fn.load_state_dict(weights["value_fn"])
+    torch.manual_seed(episode_seed)
+    return play_episode(worker["env"], agent, worker["config"], seed=episode_seed)
 
 
 def build_batch(agent, memories):
@@ -154,17 +180,32 @@ def train(config):
     folder = os.path.join("checkpoints", config["name"])
     os.makedirs(folder, exist_ok=True)
 
-    env = make_env(config["seed"], config["episode_length"])
     agent = PPOAgent(**config["agent"])
+
+    # Pornim workerii o singura data. Cu num_workers = 1 totul ruleaza in acest proces.
+    if config["num_workers"] > 1:
+        pool = mp.Pool(config["num_workers"], initializer=init_worker, initargs=(config,))
+    else:
+        pool = None
+        init_worker(config)
 
     scores = []
     best_score = -float("inf")
 
     while len(scores) < config["total_episodes"]:
 
+        # Fiecare episod primeste greutatile curente si un seed propriu.
+        weights = {"policy": agent.policy.state_dict(), "value_fn": agent.value_fn.state_dict()}
+        tasks = [(weights, config["seed"] * 100_000 + len(scores) + k)
+                 for k in range(config["episodes_per_update"])]
+
+        if pool:
+            results = pool.map(play_episode_in_worker, tasks)     # episoadele ruleaza in paralel
+        else:
+            results = [play_episode_in_worker(t) for t in tasks]  # unul dupa altul
+
         memories = []
-        for _ in range(config["episodes_per_update"]):
-            memory, score = play_episode(env, agent, config)
+        for memory, score in results:
             memories += list(memory.values())
             scores.append(score)
             print(f"episode {len(scores):4d}   score {score:8.1f}")
@@ -178,6 +219,10 @@ def train(config):
         if avg_score > best_score:
             best_score = avg_score
             agent.save(os.path.join(folder, "best.pt"))
+
+    if pool:
+        pool.close()
+        pool.join()
 
     np.savetxt(os.path.join(folder, "scores.csv"), scores, delimiter=",")
     print(f"Gata! Cea mai buna medie: {best_score:.1f}. Modelele sunt in {folder}/")
