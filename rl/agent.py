@@ -201,3 +201,59 @@ class PPOAgent:
         agent.opt_policy.load_state_dict(ckpt["opt_policy"])
         agent.opt_value.load_state_dict(ckpt["opt_value"])
         return agent, ckpt
+
+
+class RolloutBuffer:
+    KEYS = ("obs", "masks", "actions", "logp_old", "values", "rewards")
+
+    def __init__(self, agent: PPOAgent):
+        self.agent = agent
+        self.clear()
+
+    def clear(self):
+        self._open = {}
+        self._done = {k: [] for k in ("obs", "masks", "actions", "logp_old", "advantages", "returns")}
+
+    def add(self, agent_name, state, mask, action, logp, value):
+        traj = self._open.setdefault(agent_name, {k: [] for k in self.KEYS})
+        traj["obs"].append(np.array(state, dtype=np.float32))
+        traj["masks"].append(np.array(mask, dtype=bool))
+        traj["actions"].append(int(action))
+        traj["logp_old"].append(float(logp))
+        traj["values"].append(float(value))
+        traj["rewards"].append(0.0)
+
+    def add_reward(self, agent_name, reward):
+        if agent_name in self._open:
+            self._open[agent_name]["rewards"][-1] += float(reward)
+
+    def end_episode(self):
+        for traj in self._open.values():
+            dones = [0.0] * len(traj["rewards"])
+            dones[-1] = 1.0
+            advantages, returns = self.agent.compute_gae(traj["rewards"], traj["values"], 0.0, dones)
+
+            self._done["obs"].extend(traj["obs"])
+            self._done["masks"].extend(traj["masks"])
+            self._done["actions"].extend(traj["actions"])
+            self._done["logp_old"].extend(traj["logp_old"])
+            self._done["advantages"].extend(advantages.tolist())
+            self._done["returns"].extend(returns.tolist())
+        self._open = {}
+
+    def __len__(self):
+        return len(self._done["actions"])
+
+    def get_batch(self):
+        if self._open:
+            raise RuntimeError("Apeleaza end_episode() inainte de get_batch().")
+        if not len(self):
+            raise RuntimeError("Bufferul este gol.")
+        return {
+            "obs": torch.as_tensor(np.stack(self._done["obs"])),
+            "masks": torch.as_tensor(np.stack(self._done["masks"])),
+            "actions": torch.tensor(self._done["actions"], dtype=torch.long),
+            "logp_old": torch.tensor(self._done["logp_old"], dtype=torch.float32),
+            "advantages": torch.tensor(self._done["advantages"], dtype=torch.float32),
+            "returns": torch.tensor(self._done["returns"], dtype=torch.float32),
+        }
