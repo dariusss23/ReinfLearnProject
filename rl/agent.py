@@ -337,14 +337,19 @@ class PPOAgent:
         m = torch.as_tensor(np.asarray(mask), dtype=torch.bool).unsqueeze(0)
         return self.value_fn(s, m).item()
 
-    def compute_gae(self, rewards, values, next_value, dones):
+    def compute_gae(self, rewards, values, next_value, dones, durations=None):
+        """durations[t] = cati pasi de simulare a durat decizia t (Restore = 5, Monitor = 1...).
+        Discount-ul pana la urmatoarea decizie e gamma ** durata, nu gamma: altfel actiunile
+        lungi ar fi dezavantajate (viitorul lor ar fi discountat mai putin per pas).
+        Fara durations, fiecare decizie conteaza ca un pas (comportamentul vechi)."""
         values = list(values) + [next_value]
         advantages = []
         gae = 0.0
 
         for t in reversed(range(len(rewards))):
-            delta = rewards[t] + self.gamma * values[t + 1] * (1 - dones[t]) - values[t]
-            gae = delta + self.gamma * self.lam * (1 - dones[t]) * gae
+            g = self.gamma ** durations[t] if durations is not None else self.gamma
+            delta = rewards[t] + g * values[t + 1] * (1 - dones[t]) - values[t]
+            gae = delta + g * self.lam * (1 - dones[t]) * gae
             advantages.insert(0, gae)
 
         returns = [adv + val for adv, val in zip(advantages, values[:-1])]

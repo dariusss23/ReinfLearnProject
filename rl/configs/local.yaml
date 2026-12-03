@@ -1,0 +1,19 @@
+# Ca final.yaml, dar cu reward shaping local pe zona (vezi rl/reward_wrappers.py).
+name: local
+seed: 0
+total_episodes: 200
+episodes_per_update: 6
+num_workers: 6
+episode_length: 500
+reward_scale: 0.1
+shaping: local
+shaping_coef: 1.0
+
+agent:
+  gamma: 0.99
+  lam: 0.95
+  clip_eps: 0.2
+  lr: 0.0003
+  train_iters: 10
+  minibatch_size: 256
+  entropy_coef: 0.01

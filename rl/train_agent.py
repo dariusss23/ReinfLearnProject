@@ -34,7 +34,7 @@ DEFAULT_CONFIG = {
     "num_workers": 6,            # cate episoade ruleaza in paralel (1 = fara paralelizare)
     "episode_length": 500,       # cati pasi are un episod (500 ca la evaluarea oficiala)
     "reward_scale": 0.1,         # inmultim recompensa cu asta (ajuta PPO sa fie stabil)
-    "shaping": "none",           # reward shaping: "none" sau "potential" (rl/reward_wrappers.py)
+    "shaping": "none",           # reward shaping: "none", "potential" sau "local" (rl/reward_wrappers.py)
     "shaping_coef": 1.0,         # cat de mult conteaza shaping-ul
     "agent": {},                 # setari pentru PPOAgent (lr, gamma, ...)
 }
@@ -79,7 +79,7 @@ def play_episode(env, agent, config, seed=None):
     memory = {}
     for name in agent_names:
         memory[name] = {"states": [], "masks": [], "actions": [], "logps": [],
-                        "values": [], "rewards": [], "dones": []}
+                        "values": [], "rewards": [], "dones": [], "durations": []}
 
     official_score = 0.0
 
@@ -102,7 +102,8 @@ def play_episode(env, agent, config, seed=None):
             m["actions"].append(action)
             m["logps"].append(logp)
             m["values"].append(value)
-            m["rewards"].append(0.0)         
+            m["rewards"].append(0.0)
+            m["durations"].append(0)         # cati pasi a durat decizia (creste mai jos)
 
             actions[name] = action
 
@@ -113,10 +114,14 @@ def play_episode(env, agent, config, seed=None):
         official_score += np.mean(list(rewards.values()))
 
         # recompensa de antrenare (oficiala scalata + shaping), vezi rl/reward_wrappers.py
+        # In timpul unei actiuni lungi, recompensa de la al k-lea pas valoreaza gamma ** k
+        # (discount pe PASI, nu pe decizii; vezi compute_gae in rl/agent.py).
         shaped = shaper.shape(env, rewards)
         for name in agent_names:
-            if memory[name]["actions"]:
-                memory[name]["rewards"][-1] += shaped[name]
+            m = memory[name]
+            if m["actions"]:
+                m["rewards"][-1] += agent.gamma ** m["durations"][-1] * shaped[name]
+                m["durations"][-1] += 1
 
         if all(terminated.values()) or all(truncated.values()):
             break
@@ -158,7 +163,7 @@ def build_batch(agent, memories):
     for m in memories:                      
         if not m["actions"]:
             continue
-        adv, ret = agent.compute_gae(m["rewards"], m["values"], 0.0, m["dones"])
+        adv, ret = agent.compute_gae(m["rewards"], m["values"], 0.0, m["dones"], m["durations"])
         states += m["states"]
         masks += m["masks"]
         actions += m["actions"]
