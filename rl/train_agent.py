@@ -22,12 +22,12 @@ from CybORG.Agents import SleepAgent, EnterpriseGreenAgent, FiniteStateRedAgent
 from CybORG.Agents.Wrappers import BlueEnterpriseWrapper
 from CybORG.Simulator.Scenarios import EnterpriseScenarioGenerator
 
-from rl.agent import PPOAgent, build_state
+from rl.agent import PPOAgent, build_message, build_state, verify_action_layout
 from rl.reward_wrappers import RewardShaper
 
 
 DEFAULT_CONFIG = {
-    "name": "baseline",          # numele experimentului (folderul din checkpoints/)
+    "name": "final",             # numele experimentului (folderul din checkpoints/)
     "seed": 0,
     "total_episodes": 200,       # cate episoade jucam in total
     "episodes_per_update": 6,    # dupa cate episoade invatam
@@ -106,7 +106,9 @@ def play_episode(env, agent, config, seed=None):
 
             actions[name] = action
 
-        observations, rewards, terminated, truncated, info = env.step(actions)
+        # fiecare paznic le spune celorlalti ce vede in zonele lui (ajunge la pasul urmator)
+        messages = {name: build_message(observations[name], i) for i, name in enumerate(agent_names)}
+        observations, rewards, terminated, truncated, info = env.step(actions, messages=messages)
 
         official_score += np.mean(list(rewards.values()))
 
@@ -135,6 +137,8 @@ def init_worker(config):
     torch.set_num_threads(1)     # fiecare worker foloseste un singur nucleu
     worker["config"] = config
     worker["env"] = make_env(config["seed"], config["episode_length"])
+    worker["env"].reset(seed=config["seed"])
+    verify_action_layout(worker["env"])   # harta actiunilor din agent.py == ordinea din mediu
     worker["agent"] = PPOAgent(**config["agent"])
 
 
