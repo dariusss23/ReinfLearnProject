@@ -9,7 +9,6 @@ shaping: potential
 shaping_coef: 1.0
 
 agent:
-  hidden: 256
   gamma: 0.99
   lam: 0.95
   clip_eps: 0.2

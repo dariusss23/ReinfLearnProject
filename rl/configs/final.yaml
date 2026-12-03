@@ -1,4 +1,5 @@
-name: baseline
+# Algoritmul final: PPO + reteaua-stea + mesaje intre paznici (vezi rl/agent.py).
+name: final
 seed: 0
 total_episodes: 200
 episodes_per_update: 6
@@ -8,7 +9,6 @@ reward_scale: 0.1
 shaping: none
 
 agent:
-  hidden: 256
   gamma: 0.99
   lam: 0.95
   clip_eps: 0.2
