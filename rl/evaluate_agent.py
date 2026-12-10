@@ -85,8 +85,21 @@ class ReactBaseline:
                         return i
         return labels.index("Sleep")
 
+class RandomNoFirewallBaseline:
+    """Ca Random, dar fara actiuni de firewall (Block/AllowTrafficZone)."""
 
-BASELINES = {"sleep": SleepBaseline, "random": RandomBaseline, "react": ReactBaseline}
+    def __init__(self, env):
+        # True pentru actiunile care NU sunt de firewall
+        self.allowed = {name: np.array(["Traffic" not in label for label in env.action_labels(name)]) for name in env.possible_agents}
+
+    def choose(self, name, obs, mask, rng):
+        valid = np.flatnonzero(mask & self.allowed[name])
+        return int(rng.choice(valid))
+
+    
+
+
+BASELINES = {"sleep": SleepBaseline, "random": RandomBaseline, "react": ReactBaseline, "random_no_firewall": RandomNoFirewallBaseline}
 
 
 # ---------------------------------------------------------------------------
