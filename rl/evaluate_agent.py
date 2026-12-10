@@ -14,6 +14,7 @@ Ce este un baseline?
     - random: fiecare paznic alege o actiune valida la intamplare.
               Arata ce scor iese din "actiuni fara cap"; de obicei e mai rau
               decat sleep, pentru ca blocheaza trafic si deranjeaza utilizatorii.
+    - react: daca vede un proces suspect pe un pc, il restaureaza (actiunea Restore). Altfel, alege actiunea Sleep.
 
 Evaluarea seamana cu cea oficiala (CybORG/Evaluation/evaluation.py):
     episoade de 500 de pasi, la fiecare pas media recompenselor celor 5 paznici,
@@ -47,7 +48,7 @@ class SleepBaseline:
         self.sleep_index = {name: env.action_labels(name).index("Sleep")
                             for name in env.possible_agents}
 
-    def choose(self, name, mask, rng):
+    def choose(self, name, obs, mask, rng):
         return self.sleep_index[name]
 
 
@@ -57,12 +58,35 @@ class RandomBaseline:
     def __init__(self, env):
         pass
 
-    def choose(self, name, mask, rng):
+    def choose(self, name, obs, mask, rng):
         valid = np.flatnonzero(mask)
         return int(rng.choice(valid))
 
+class ReactBaseline:
+    """Daca vede proces suspect pe un pc, il restaureaza. Altfel Sleep."""
 
-BASELINES = {"sleep": SleepBaseline, "random": RandomBaseline}
+    def __init__(self, env):
+        # lista cu numele celor 242 de actiuni, pentru fiecare paznic
+        self.labels = {name: env.action_labels(name) for name in env.possible_agents}
+        self.zones = {name: env.subnets(name) for name in env.possible_agents}
+        self.hosts = {name: [h for h in env.hosts(name) if "router" not in h] for name in env.possible_agents}
+
+
+    def choose(self, name, obs, mask, rng):
+        labels = self.labels[name]
+        for z, zone in enumerate(self.zones[name]):
+            start = 1 + z * 59
+            proc = obs[start + 27:start + 43] 
+            zone_hosts = [h for h in self.hosts[name] if zone in h]
+            for h, alert in enumerate(proc):
+                if alert:
+                    i = labels.index(f"Restore {zone_hosts[h]}")
+                    if mask[i]:
+                        return i
+        return labels.index("Sleep")
+
+
+BASELINES = {"sleep": SleepBaseline, "random": RandomBaseline, "react": ReactBaseline}
 
 
 # ---------------------------------------------------------------------------
@@ -80,7 +104,7 @@ def play_eval_episode(env, policy, seed, steps):
             if not is_agent_free(env, name):        # actiunea de dinainte inca ruleaza
                 continue
             mask = np.array(info[name]["action_mask"], dtype=bool)
-            actions[name] = policy.choose(name, mask, rng)
+            actions[name] = policy.choose(name, observations[name], mask, rng)
 
         observations, rewards, terminated, truncated, info = env.step(actions)
         score += float(np.mean(list(rewards.values())))
