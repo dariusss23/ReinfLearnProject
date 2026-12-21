@@ -1,0 +1,10 @@
+{
+  "note": "Evaluari ale rularii local_1000 (= local_gammafix pana la ep 200, rulare reproductibila) pe 12 seed-uri 9000-9011, politica stocastica. Episoadele ~250/~450/~500 sunt aproximative (instantanee luate in timpul rularii, 3-4 dec 2026).",
+  "points": [
+    {"episode": 200,  "mean": -733, "std": 166, "model": "checkpoints/local_gammafix/latest.pt"},
+    {"episode": 250,  "mean": -611, "std": 112, "model": "checkpoints/local_1000_snapshots/ep250_latest_eval-611.pt"},
+    {"episode": 450,  "mean": -717, "std": 263, "model": "checkpoints/local_1000/best.pt"},
+    {"episode": 500,  "mean": -732, "std": 276, "model": "checkpoints/local_1000_snapshots/ep500_latest_eval-732.pt"},
+    {"episode": 1000, "mean": -952, "std": 447, "model": "checkpoints/local_1000/latest.pt"}
+  ]
+}
