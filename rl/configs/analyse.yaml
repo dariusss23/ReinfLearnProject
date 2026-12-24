@@ -1,0 +1,21 @@
+# Reteta modelului final (shaping local + corectia de discount, -671) + doua idei noi:
+#   1. reteaua-stea vede memoria calculatoarelor si rezultatul lui Analyse (rl/agent_analyse.py)
+#   2. batch mai mare: 18 episoade/update in loc de 6 (update-uri mai putin zgomotoase)
+name: analyse_local
+seed: 0
+total_episodes: 1080        # = 60 de update-uri (modelul final: ~42 de update-uri, episodul 250)
+episodes_per_update: 18
+num_workers: 6              # pe un calculator cu mai multe nuclee: 9 sau 18
+episode_length: 500
+reward_scale: 0.1
+shaping: local
+shaping_coef: 1.0
+
+agent:
+  gamma: 0.99
+  lam: 0.95
+  clip_eps: 0.2
+  lr: 0.0003
+  train_iters: 10
+  minibatch_size: 256
+  entropy_coef: 0.01
