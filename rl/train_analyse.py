@@ -48,6 +48,8 @@ def play_episode(env, agent, config, seed=None):
 
             state = build_analyse_state(observations[name], i, trackers[name])
             mask = np.array(info[name]["action_mask"], dtype=bool)
+            if config.get("shield"):                              # vezi HostTracker.shield
+                mask = trackers[name].shield(mask)
             action, logp, value = agent.act(state, mask)
             trackers[name].record_action(action)
 
@@ -115,6 +117,14 @@ def train(config):
     os.makedirs(folder, exist_ok=True)
 
     agent = AnalysePPOAgent(**config["agent"])
+
+    # Optional: continuam de la un model deja antrenat (cheia "init_model" din config),
+    # in loc sa pornim de la zero. Optimizatorii pornesc din nou, cu lr-ul din config.
+    if config.get("init_model"):
+        trained, _ = AnalysePPOAgent.load(config["init_model"])
+        agent.policy.load_state_dict(trained.policy.state_dict())
+        agent.value_fn.load_state_dict(trained.value_fn.state_dict())
+        print(f"Pornesc de la modelul {config['init_model']}", flush=True)
 
     if config["num_workers"] > 1:
         pool = mp.Pool(config["num_workers"], initializer=init_worker, initargs=(config,))

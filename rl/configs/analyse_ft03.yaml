@@ -1,0 +1,23 @@
+# Continuare de la checkpoints/analyse_local/best.pt (-381), cu shaping mai slab: 0.3 in loc de 1.0.
+# De ce: la antrenare un Restore "costa" doar -0.1 (recompensa oficiala * 0.1), iar shaping-ul da +1
+# pentru fiecare calculator curatat, deci agentul face Restore "la sigur" (75% pe calculatoare curate).
+# Cu 0.3, bonusul nu mai acopera costul Restore-ului atat de usor.
+name: analyse_ft03
+init_model: checkpoints/analyse_local/best.pt
+seed: 1                     # alte episoade de antrenare decat in prima rulare
+total_episodes: 360         # = 20 de update-uri
+episodes_per_update: 18
+num_workers: 6
+episode_length: 500
+reward_scale: 0.1
+shaping: local
+shaping_coef: 0.3           # singura schimbare fata de analyse.yaml
+
+agent:
+  gamma: 0.99
+  lam: 0.95
+  clip_eps: 0.2
+  lr: 0.0003
+  train_iters: 10
+  minibatch_size: 256
+  entropy_coef: 0.01

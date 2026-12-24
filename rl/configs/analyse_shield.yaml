@@ -1,0 +1,24 @@
+# Continuare de la checkpoints/analyse_local/best.pt (-381; -273 cu --shield la evaluare),
+# acum cu shield-ul activ si la antrenare: Restore interzis pe calculatoarele fara niciun semn
+# (vezi HostTracker.shield in rl/analyse_obs.py). Agentul invata sa foloseasca Restore-urile ramase.
+# Restul ca in analyse.yaml (shaping local 1.0, corectia de discount, 18 episoade/update).
+name: analyse_shield
+init_model: checkpoints/analyse_local/best.pt
+shield: true
+seed: 1                     # alte episoade de antrenare decat in prima rulare
+total_episodes: 360         # = 20 de update-uri
+episodes_per_update: 18
+num_workers: 6
+episode_length: 500
+reward_scale: 0.1
+shaping: local
+shaping_coef: 1.0
+
+agent:
+  gamma: 0.99
+  lam: 0.95
+  clip_eps: 0.2
+  lr: 0.0003
+  train_iters: 10
+  minibatch_size: 256
+  entropy_coef: 0.01

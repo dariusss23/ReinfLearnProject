@@ -99,6 +99,27 @@ class HostTracker:
                 self.flags[z, h, T[name]] = 0.0
             self.steps["clean_recency"][z, h] = 0
 
+    def shield(self, mask):
+        """Interzice Restore pe calculatoarele despre care paznicul nu are niciun semn.
+
+        Diagnostic (20 de episoade, agentul analyse_local): jumatate din Restore-uri erau pe
+        calculatoare fara alerta, fara rezultat Analyse si necuratate recent; doar 16% din ele
+        erau chiar infectate, iar fiecare Restore costa -1. Ca masca de actiuni invalide,
+        regula foloseste doar ce stie paznicul (memoria lui), nu starea reala.
+        Pastram Restore daca: Analyse a gasit ceva SAU calculatorul a avut alerta de la ultima
+        curatare. Interzicem si Restore pe un calculator curatat in ultimii 10 pasi fara alerta noua.
+        """
+        mask = np.array(mask, dtype=bool)
+        f = self.features().reshape(MAX_ZONES, HOSTS_PER_ZONE, TRACK_DIM)
+        for pos, entry in enumerate(ACTION_LAYOUTS[self.agent_idx]):
+            if entry[0] == "host" and entry[1] == "Restore" and mask[pos]:
+                host = f[entry[2], entry[3]]
+                has_sign = (host[T["found_root"]] > 0 or host[T["found_user"]] > 0
+                            or host[T["alert_since_clean"]] > 0)
+                if not has_sign:
+                    mask[pos] = False
+        return mask
+
     def features(self):
         out = self.flags.copy()
         for name, counter in self.steps.items():
