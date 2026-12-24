@@ -3,6 +3,8 @@ episoade de 500 de pasi, episodul k foloseste seed-ul seed + k, scorul = suma re
 
 Rulare (din folderul ReinfLearnProject):
     python -m rl.evaluate_analyse --model checkpoints/analyse/best.pt --seed 10000
+    python -m rl.evaluate_analyse --model checkpoints/analyse_local/best.pt --seed 10000 --shield
+        (--shield: fara Restore pe calculatoare fara niciun semn, vezi HostTracker.shield)
 """
 
 import argparse
@@ -22,7 +24,7 @@ from rl.train_agent import is_agent_free, make_env
 
 
 def play_eval_episode(task):
-    model_path, seed, steps = task
+    model_path, seed, steps, shield = task
     torch.set_num_threads(1)
     torch.manual_seed(seed)
     agent, _ = AnalysePPOAgent.load(model_path)
@@ -40,6 +42,8 @@ def play_eval_episode(task):
                 continue
             state = build_analyse_state(observations[name], i, trackers[name])
             mask = np.array(info[name]["action_mask"], dtype=bool)
+            if shield:
+                mask = trackers[name].shield(mask)
             action, _, _ = agent.act(state, mask)
             trackers[name].record_action(action)
             actions[name] = action
@@ -60,10 +64,11 @@ def main():
     parser.add_argument("--seed", type=int, default=10000)
     parser.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     parser.add_argument("--out", default="results")
+    parser.add_argument("--shield", action="store_true", help="fara Restore pe calculatoare fara niciun semn")
     args = parser.parse_args()
 
-    tasks = [(args.model, args.seed + k, args.steps) for k in range(args.episodes)]
-    print(f"Evaluez analyse ({args.model}): {args.episodes} episoade x {args.steps} pasi, "
+    tasks = [(args.model, args.seed + k, args.steps, args.shield) for k in range(args.episodes)]
+    print(f"Evaluez analyse ({args.model}{', shield' if args.shield else ''}): {args.episodes} episoade x {args.steps} pasi, "
           f"{args.workers} workeri. Prima linie apare dupa cateva minute.", flush=True)
 
     scores, start = [], time.time()
@@ -75,12 +80,12 @@ def main():
                   f"timp {elapsed / 60:5.1f} min   ramas~{elapsed / done * (args.episodes - done) / 60:5.1f} min",
                   flush=True)
 
-    result = {"agent": "analyse", "model": args.model, "episodes": args.episodes, "steps": args.steps,
+    result = {"agent": "analyse" + ("_shield" if args.shield else ""), "model": args.model, "episodes": args.episodes, "steps": args.steps,
               "seed": args.seed, "mean": mean(scores), "stdev": stdev(scores) if len(scores) > 1 else 0.0,
               "min": min(scores), "max": max(scores), "seconds": round(time.time() - start, 1),
               "scores": scores}
     os.makedirs(args.out, exist_ok=True)
-    path = os.path.join(args.out, f"analyse_{args.episodes}ep_{args.steps}steps.json")
+    path = os.path.join(args.out, f"analyse{'_shield' if args.shield else ''}_{args.episodes}ep_{args.steps}steps.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(result, f, indent=2)
     print(f"analyse: medie {result['mean']:.1f} +- {result['stdev']:.1f} "

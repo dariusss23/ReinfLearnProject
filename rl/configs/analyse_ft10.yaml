@@ -1,0 +1,22 @@
+# Control pentru analyse_ft03.yaml: aceeasi continuare (360 de episoade de la analyse_local/best.pt),
+# dar cu shaping_coef 1.0 ca in prima rulare. Daca ft03 iese mai bine decat ft10, castigul vine
+# din shaping-ul mai slab, nu doar din faptul ca am antrenat mai mult.
+name: analyse_ft10
+init_model: checkpoints/analyse_local/best.pt
+seed: 1                     # alte episoade de antrenare decat in prima rulare
+total_episodes: 360         # = 20 de update-uri
+episodes_per_update: 18
+num_workers: 6
+episode_length: 500
+reward_scale: 0.1
+shaping: local
+shaping_coef: 1.0           # control: ca analyse.yaml (doar continuam antrenarea)
+
+agent:
+  gamma: 0.99
+  lam: 0.95
+  clip_eps: 0.2
+  lr: 0.0003
+  train_iters: 10
+  minibatch_size: 256
+  entropy_coef: 0.01
