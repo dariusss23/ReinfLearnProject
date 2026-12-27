@@ -22,8 +22,8 @@ because its probability for Restore is spread over many hosts.
 Load it in code:
 
 ```python
-from rl.agent import PPOAgent
-agent, checkpoint = PPOAgent.load("models/final_ppo_local_ep250.pt")
+from rl.evaluate_agent_v2 import load_agent
+agent = load_agent("models/final_ppo_local_ep250.pt")
 ```
 
 Note: `*.pt` files are ignored in `.gitignore`; this one was added on purpose with `git add -f`.

@@ -4,6 +4,8 @@ Rulare (din folderul ReinfLearnProject):
     python -m rl.evaluate_agent_v2 --agent sleep
     python -m rl.evaluate_agent_v2 --agent random
     python -m rl.evaluate_agent_v2 --agent ppo --model checkpoints/long/best.pt --seed 10000
+    python -m rl.evaluate_agent_v2 --agent ppo --model checkpoints/analyse_local/best.pt --seed 10000 --shield
+        (--shield: fara Restore pe calculatoare fara niciun semn, vezi HostTracker.shield din rl/observations.py)
     python -m rl.evaluate_agent_v2 --agent sleep --episodes 5 --steps 50   # test rapid
 
 Ce este un baseline?
@@ -33,7 +35,8 @@ from statistics import mean, stdev
 import numpy as np
 import torch
 
-from rl.agent import PPOAgent, build_message, build_state
+from rl.agent import PPOAgent
+from rl.observations import HOST_DIM, TRACK_DIM, ZONE_INFO_DIM, HostTracker, build_message, build_state
 from rl.train_agent import is_agent_free, make_env
 
 
@@ -68,17 +71,41 @@ class RandomBaseline:
 BASELINES = {"sleep": SleepBaseline, "random": RandomBaseline}
 
 
-class PPOPolicy:
-    """Agentul antrenat: acelasi model pentru toti paznicii, cu mesaje ca la antrenare."""
+def load_agent(model_path):
+    """Incarca modelul; dupa marimea primului strat vedem daca are sau nu memorie."""
+    weights = torch.load(model_path, map_location="cpu")["policy"]
+    inputs = weights["trunk.host_net.0.weight"].shape[1]
+    agent = PPOAgent(memory=(inputs == HOST_DIM + TRACK_DIM + ZONE_INFO_DIM))
+    agent.load(model_path)
+    return agent
 
-    def __init__(self, env, model_path, greedy):
-        self.agent, _ = PPOAgent.load(model_path)
+
+class PPOPolicy:
+    """Agentul antrenat: acelasi model pentru toti paznicii, cu mesaje si memorie ca la antrenare."""
+
+    def __init__(self, env, model_path, greedy, shield=False):
+        self.agent = load_agent(model_path)
         self.greedy = greedy
+        self.shield = shield
         self.index = {name: i for i, name in enumerate(sorted(env.possible_agents))}
+        self.reset(env)
+
+    def reset(self, env):
+        """Memorie goala la inceputul fiecarui episod (dupa env.reset)."""
+        self.trackers = {name: HostTracker(env, name, i) for name, i in self.index.items()}
+
+    def observe(self, env, observations):
+        """La fiecare pas, pentru toti paznicii (si cei ocupati): actualizeaza memoria."""
+        for name, tracker in self.trackers.items():
+            tracker.observe(env, observations[name])
 
     def choose(self, name, obs, mask):
-        state = build_state(obs, self.index[name])
-        action, _, _ = self.agent.act(state, mask, greedy=self.greedy)
+        tracker = self.trackers[name]
+        state = build_state(obs, self.index[name], tracker if self.agent.memory else None)
+        if self.shield:
+            mask = tracker.shield(mask)
+        action, _, _ = self.agent.act(state, mask, deterministic=self.greedy)
+        tracker.record_action(action)
         return action
 
     def messages(self, observations):
@@ -93,10 +120,14 @@ def play_eval_episode(env, policy, seed, steps):
     """Joaca un episod cu `policy` si intoarce scorul oficial (suma recompenselor medii)."""
     rng = np.random.default_rng(seed)
     observations, info = env.reset(seed=seed)
+    if isinstance(policy, PPOPolicy):
+        policy.reset(env)
     score = 0.0
     for _ in range(steps):
+        if isinstance(policy, PPOPolicy):
+            policy.observe(env, observations)
         actions = {}
-        for name in env.agents:
+        for name in sorted(env.agents):        # ordine fixa, ca scorurile sa fie repetabile
             if not is_agent_free(env, name):        # actiunea de dinainte inca ruleaza
                 continue
             mask = np.array(info[name]["action_mask"], dtype=bool)
@@ -116,20 +147,20 @@ def play_eval_episode(env, policy, seed, steps):
 
 def eval_worker(task):
     """Un proces separat: isi face mediul lui si joaca un episod."""
-    agent_kind, seed, steps, model_path, greedy = task
+    agent_kind, seed, steps, model_path, greedy, shield = task
     env = make_env(seed, steps)
     if agent_kind == "ppo":
         torch.set_num_threads(1)
         torch.manual_seed(seed)          # aceleasi rezultate la fiecare rulare
         env.reset(seed=seed)
-        policy = PPOPolicy(env, model_path, greedy)
+        policy = PPOPolicy(env, model_path, greedy, shield)
     else:
         policy = BASELINES[agent_kind](env)
     return play_eval_episode(env, policy, seed, steps)
 
 
-def evaluate(agent_kind, episodes, steps, seed, workers, model_path=None, greedy=False):
-    tasks = [(agent_kind, seed + k, steps, model_path, greedy) for k in range(episodes)]
+def evaluate(agent_kind, episodes, steps, seed, workers, model_path=None, greedy=False, shield=False):
+    tasks = [(agent_kind, seed + k, steps, model_path, greedy, shield) for k in range(episodes)]
     print(f"Evaluez {agent_kind}: {episodes} episoade x {steps} pasi, {workers} workeri. "
           f"Prima linie apare dupa cateva minute.", flush=True)
     if workers > 1:
@@ -157,6 +188,7 @@ def main():
     parser.add_argument("--agent", choices=sorted(BASELINES) + ["ppo"], required=True)
     parser.add_argument("--model", default="checkpoints/long/best.pt", help="doar pentru --agent ppo")
     parser.add_argument("--greedy", action="store_true", help="ppo alege mereu actiunea cea mai probabila")
+    parser.add_argument("--shield", action="store_true", help="ppo: fara Restore pe calculatoare fara niciun semn")
     parser.add_argument("--episodes", type=int, default=100)
     parser.add_argument("--steps", type=int, default=500)
     parser.add_argument("--seed", type=int, default=0)
@@ -166,7 +198,7 @@ def main():
 
     start = time.time()
     scores = evaluate(args.agent, args.episodes, args.steps, args.seed, args.workers,
-                      args.model, args.greedy)
+                      args.model, args.greedy, args.shield)
     elapsed = time.time() - start
 
     result = {
@@ -176,6 +208,7 @@ def main():
         "seed": args.seed,
         "model": args.model if args.agent == "ppo" else None,
         "greedy": args.greedy,
+        "shield": args.shield,
         "mean": mean(scores),
         "stdev": stdev(scores) if len(scores) > 1 else 0.0,
         "min": min(scores),
@@ -185,7 +218,7 @@ def main():
     }
 
     os.makedirs(args.out, exist_ok=True)
-    path = os.path.join(args.out, f"{args.agent}{'_greedy' if args.greedy else ''}_{args.episodes}ep_{args.steps}steps.json")
+    path = os.path.join(args.out, f"{args.agent}{'_greedy' if args.greedy else ''}{'_shield' if args.shield else ''}_{args.episodes}ep_{args.steps}steps.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(result, f, indent=2)
 
