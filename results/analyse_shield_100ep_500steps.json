@@ -1,6 +1,6 @@
 {
   "agent": "analyse_shield",
-  "model": "checkpoints/analyse_local/best.pt",
+  "model": "C:\\Users\\A\\Desktop\\best.pt.zip",
   "episodes": 100,
   "steps": 500,
   "seed": 10000,
@@ -8,7 +8,7 @@
   "stdev": 85.06040396819382,
   "min": -784.0,
   "max": -164.0,
-  "seconds": 401.6,
+  "seconds": 382.6,
   "scores": [
     -249.0,
     -254.0,

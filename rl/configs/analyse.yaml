@@ -1,5 +1,5 @@
 # Reteta modelului final (shaping local + corectia de discount, -671) + doua idei noi:
-#   1. reteaua-stea vede memoria calculatoarelor si rezultatul lui Analyse (rl/agent_analyse.py)
+#   1. reteaua-stea vede memoria calculatoarelor si rezultatul lui Analyse (HostTracker in rl/observations.py)
 #   2. batch mai mare: 18 episoade/update in loc de 6 (update-uri mai putin zgomotoase)
 name: analyse_local
 seed: 0
@@ -18,4 +18,3 @@ agent:
   lr: 0.0003
   train_iters: 10
   minibatch_size: 256
-  entropy_coef: 0.01

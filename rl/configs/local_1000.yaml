@@ -17,4 +17,4 @@ agent:
   lr: 0.0003
   train_iters: 10
   minibatch_size: 256
-  entropy_coef: 0.01
+  memory: false            # model vechi, fara memoria calculatoarelor

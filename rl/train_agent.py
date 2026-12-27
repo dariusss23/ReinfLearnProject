@@ -1,18 +1,20 @@
-"""Antrenarea agentului PPO pe CybORG (CAGE Challenge 4).
+"""Antrenarea agentului PPO, dupa bucla din laborator (LunarLander-v3).
 
 Rulare (din folderul ReinfLearnProject):
-    python -m rl.train_agent --config rl/configs/smoke_test.yaml
+    python -m rl.train_agent --config rl/configs/analyse.yaml
+    python -m rl.train_agent --config rl/configs/smoke_test.yaml      # test rapid
 
-Pe scurt:
-    1. joc un episod si notez ce a facut fiecare agent si ce recompensa a primit
-    2. dupa cateva episoade, invat din ce am notat (agent.update)
-    3. repet, si salvez modelul cel mai bun
+La fiecare epoca: jucam cateva episoade, calculam GAE, antrenam reteaua, salvam modelul.
 """
 
 import argparse
 import multiprocessing as mp
 import os
+import time
 
+import matplotlib
+matplotlib.use("Agg")                     # salvam graficul in fisier, fara fereastra
+import matplotlib.pyplot as plt
 import numpy as np
 import torch
 import yaml
@@ -22,7 +24,8 @@ from CybORG.Agents import SleepAgent, EnterpriseGreenAgent, FiniteStateRedAgent
 from CybORG.Agents.Wrappers import BlueEnterpriseWrapper
 from CybORG.Simulator.Scenarios import EnterpriseScenarioGenerator
 
-from rl.agent import PPOAgent, build_message, build_state, verify_action_layout
+from rl.agent import PPOAgent
+from rl.observations import HostTracker, build_message, build_state, verify_action_layout
 from rl.reward_wrappers import RewardShaper
 
 
@@ -30,13 +33,15 @@ DEFAULT_CONFIG = {
     "name": "final",             # numele experimentului (folderul din checkpoints/)
     "seed": 0,
     "total_episodes": 200,       # cate episoade jucam in total
-    "episodes_per_update": 6,    # dupa cate episoade invatam
+    "episodes_per_update": 6,    # cate episoade are o epoca (dupa cate episoade invatam)
     "num_workers": 6,            # cate episoade ruleaza in paralel (1 = fara paralelizare)
     "episode_length": 500,       # cati pasi are un episod (500 ca la evaluarea oficiala)
     "reward_scale": 0.1,         # inmultim recompensa cu asta (ajuta PPO sa fie stabil)
     "shaping": "none",           # reward shaping: "none", "potential" sau "local" (rl/reward_wrappers.py)
     "shaping_coef": 1.0,         # cat de mult conteaza shaping-ul
-    "agent": {},                 # setari pentru PPOAgent (lr, gamma, ...)
+    "shield": False,             # True = fara Restore pe calculatoare fara niciun semn (HostTracker.shield)
+    "init_model": None,          # pornim de la un model deja antrenat (doar greutatile)
+    "agent": {},                 # setari pentru PPOAgent (lr, gamma, memory, ...)
 }
 
 
@@ -66,15 +71,16 @@ def is_agent_free(env, agent_name):
     return actions_in_progress.get(agent_name) is None
 
 
+# ============================================================
+# Un episod: fiecare paznic noteaza ce a vazut, ce a facut si ce a primit
+# ============================================================
 def play_episode(env, agent, config, seed=None):
-    """Joaca un episod. Intoarce:
-       - memory: pentru fiecare agent, lista deciziilor lui
-       - scorul oficial al episodului (fara modificari, ca la evaluare)
-    """
+    """Intoarce memoria deciziilor fiecarui paznic si scorul oficial al episodului."""
     observations, info = env.reset(seed=seed)
     agent_names = sorted(env.possible_agents)
     shaper = RewardShaper(config)
     shaper.reset(env)
+    trackers = {name: HostTracker(env, name, i) for i, name in enumerate(agent_names)}
 
     memory = {}
     for name in agent_names:
@@ -87,15 +93,19 @@ def play_episode(env, agent, config, seed=None):
 
         actions = {}
         for i, name in enumerate(agent_names):
+            trackers[name].observe(env, observations[name])       # mereu, chiar daca e ocupat
             if not is_agent_free(env, name):
                 continue
 
-            state = build_state(observations[name], i)              # observatie + cine sunt eu
+            state = build_state(observations[name], i, trackers[name] if agent.memory else None)
             mask = np.array(info[name]["action_mask"], dtype=bool)  # ce actiuni sunt valide
+            if config.get("shield"):
+                mask = trackers[name].shield(mask)
             action, logp, value = agent.act(state, mask)
+            trackers[name].record_action(action)
 
             m = memory[name]
-            if m["actions"]:                 
+            if m["actions"]:
                 m["dones"].append(0.0)
             m["states"].append(state)
             m["masks"].append(mask)
@@ -113,9 +123,8 @@ def play_episode(env, agent, config, seed=None):
 
         official_score += np.mean(list(rewards.values()))
 
-        # recompensa de antrenare (oficiala scalata + shaping), vezi rl/reward_wrappers.py
-        # In timpul unei actiuni lungi, recompensa de la al k-lea pas valoreaza gamma ** k
-        # (discount pe PASI, nu pe decizii; vezi compute_gae in rl/agent.py).
+        # recompensa de antrenare (oficiala scalata + shaping), vezi rl/reward_wrappers.py.
+        # In timpul unei actiuni lungi, recompensa de la al k-lea pas valoreaza gamma ** k.
         shaped = shaper.shape(env, rewards)
         for name in agent_names:
             m = memory[name]
@@ -138,8 +147,7 @@ worker = {}
 
 
 def init_worker(config):
-    """Ruleaza o singura data, la pornirea fiecarui worker."""
-    torch.set_num_threads(1)     # fiecare worker foloseste un singur nucleu
+    torch.set_num_threads(1)
     worker["config"] = config
     worker["env"] = make_env(config["seed"], config["episode_length"])
     worker["env"].reset(seed=config["seed"])
@@ -147,8 +155,7 @@ def init_worker(config):
     worker["agent"] = PPOAgent(**config["agent"])
 
 
-def play_episode_in_worker(task):
-    """Primeste greutatile curente ale retelei + un seed, joaca un episod."""
+def play_one_episode(task):
     weights, episode_seed = task
     agent = worker["agent"]
     agent.policy.load_state_dict(weights["policy"])
@@ -157,84 +164,117 @@ def play_episode_in_worker(task):
     return play_episode(worker["env"], agent, worker["config"], seed=episode_seed)
 
 
-def build_batch(agent, memories):
-    states, masks, actions, logps, advantages, returns = [], [], [], [], [], []
-
-    for m in memories:                      
-        if not m["actions"]:
-            continue
-        adv, ret = agent.compute_gae(m["rewards"], m["values"], 0.0, m["dones"], m["durations"])
-        states += m["states"]
-        masks += m["masks"]
-        actions += m["actions"]
-        logps += m["logps"]
-        advantages.append(adv)
-        returns.append(ret)
-
-    return {
-        "obs":        torch.tensor(np.array(states), dtype=torch.float32),
-        "masks":      torch.tensor(np.array(masks), dtype=torch.bool),
-        "actions":    torch.tensor(actions, dtype=torch.long),
-        "logp_old":   torch.tensor(logps, dtype=torch.float32),
-        "advantages": torch.cat(advantages),
-        "returns":    torch.cat(returns),
-    }
-
-
-# Antrenarea
+# ============================================================
+# Main Training Loop
+# ============================================================
 def train(config):
     np.random.seed(config["seed"])
     torch.manual_seed(config["seed"])
-
     folder = os.path.join("checkpoints", config["name"])
     os.makedirs(folder, exist_ok=True)
 
     agent = PPOAgent(**config["agent"])
+    if config.get("init_model"):
+        agent.load(config["init_model"])
+        print(f"Pornesc de la modelul {config['init_model']}", flush=True)
 
-    # Pornim workerii o singura data. Cu num_workers = 1 totul ruleaza in acest proces.
+    episodes_per_epoch = config["episodes_per_update"]
+    epochs = int(np.ceil(config["total_episodes"] / episodes_per_epoch))
+    total = epochs * episodes_per_epoch
+    reward_history = []
+    best = -float("inf")
+
     if config["num_workers"] > 1:
         pool = mp.Pool(config["num_workers"], initializer=init_worker, initargs=(config,))
     else:
         pool = None
         init_worker(config)
 
-    scores = []
-    best_score = -float("inf")
+    print(f"{epochs} epoci x {episodes_per_epoch} episoade x {config['episode_length']} pasi, "
+          f"{config['num_workers']} workeri. Primul episod apare dupa ~1-2 minute.", flush=True)
+    start = time.time()
 
-    while len(scores) < config["total_episodes"]:
+    for epoch in range(epochs):
 
-        # Fiecare episod primeste greutatile curente si un seed propriu.
+        observations = []
+        masks = []
+        actions = []
+        logps = []
+        values = []
+        rewards = []
+        dones = []
+        durations = []
+
+        # Colectam episodes_per_epoch episoade (in paralel, fiecare cu seed-ul lui)
         weights = {"policy": agent.policy.state_dict(), "value_fn": agent.value_fn.state_dict()}
-        tasks = [(weights, config["seed"] * 100_000 + len(scores) + k)
-                 for k in range(config["episodes_per_update"])]
+        tasks = [(weights, config["seed"] * 100_000 + len(reward_history) + k)
+                 for k in range(episodes_per_epoch)]
+        results = pool.imap_unordered(play_one_episode, tasks) if pool else map(play_one_episode, tasks)
 
-        if pool:
-            results = pool.map(play_episode_in_worker, tasks)     # episoadele ruleaza in paralel
-        else:
-            results = [play_episode_in_worker(t) for t in tasks]  # unul dupa altul
+        for memory, ep_reward in results:
+            reward_history.append(ep_reward)
+            done = len(reward_history)
+            elapsed = time.time() - start
+            print(f"   episod {done:4d}/{total}   reward {ep_reward:8.1f}   "
+                  f"timp {elapsed / 60:5.1f} min   "
+                  f"ramas~{elapsed / done * (total - done) / 60:5.1f} min", flush=True)
 
-        memories = []
-        for memory, score in results:
-            memories += list(memory.values())
-            scores.append(score)
-            print(f"episode {len(scores):4d}   score {score:8.1f}")
+            # traiectoriile celor 5 paznici, puse una dupa alta;
+            # dones = 1 la capatul fiecareia, deci GAE nu "curge" dintr-una in alta
+            for m in memory.values():
+                observations += m["states"]
+                masks += m["masks"]
+                actions += m["actions"]
+                logps += m["logps"]
+                values += m["values"]
+                rewards += m["rewards"]
+                dones += m["dones"]
+                durations += m["durations"]
 
-        stats = agent.update(build_batch(agent, memories))
-        print(f"   update: policy_loss={stats['policy_loss']:.3f}  "
-              f"value_loss={stats['value_loss']:.3f}")
+        # Convert to tensors
+        obs_tensor = torch.tensor(np.array(observations), dtype=torch.float32)
+        masks_tensor = torch.tensor(np.array(masks), dtype=torch.bool)
+        actions_tensor = torch.tensor(actions)
+        logp_tensor = torch.tensor(logps, dtype=torch.float32)
+        next_value = 0.0                                   # ultimul pas e mereu sfarsit de episod
 
-        avg_score = float(np.mean(scores[-20:]))
+        advantages, returns = agent.compute_gae(rewards, values, next_value, dones, durations)
+
+        # Train PPO
+        policy_loss, value_loss = agent.train(obs_tensor, masks_tensor, actions_tensor,
+                                              logp_tensor, advantages, returns)
+
+        mean_reward = np.mean(reward_history[-20:])
+        print(f"[Epoch {epoch}] Mean Reward = {mean_reward:.1f}   "
+              f"(policy_loss {policy_loss:.3f}, value_loss {value_loss:.3f})", flush=True)
+
         agent.save(os.path.join(folder, "latest.pt"))
-        if avg_score > best_score:
-            best_score = avg_score
+        if mean_reward > best:
+            best = mean_reward
             agent.save(os.path.join(folder, "best.pt"))
+        np.savetxt(os.path.join(folder, "scores.csv"), reward_history, delimiter=",")
 
     if pool:
         pool.close()
         pool.join()
 
-    np.savetxt(os.path.join(folder, "scores.csv"), scores, delimiter=",")
-    print(f"Gata! Cea mai buna medie: {best_score:.1f}. Modelele sunt in {folder}/")
+    # ============================================================
+    # Plot training curve
+    # ============================================================
+    plt.figure(figsize=(12, 6))
+    plt.plot(reward_history, label="Episode Reward", alpha=0.5)
+
+    if len(reward_history) > 20:
+        rolling = np.convolve(reward_history, np.ones(20) / 20, mode="valid")
+        plt.plot(rolling, label="Moving Average (20)", linewidth=3)
+
+    plt.title("PPO on CybORG (CAGE Challenge 4)")
+    plt.xlabel("Episode")
+    plt.ylabel("Reward")
+    plt.grid(True)
+    plt.legend()
+    plt.savefig(os.path.join(folder, "training_curve.png"))
+    print(f"Gata! Cea mai buna medie: {best:.1f}. Modele + grafic in {folder}/")
 
 
 if __name__ == "__main__":
